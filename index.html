@@ -1,0 +1,189 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>Шторы</title>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<style>
+  *{margin:0;padding:0;box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+  body{background:var(--tg-theme-bg-color,#17212b);color:var(--tg-theme-text-color,#fff);
+       font-family:-apple-system,system-ui,sans-serif;overflow:hidden;height:100vh}
+  #wrap{display:flex;flex-direction:column;height:100vh;padding:10px;gap:10px}
+  #canvas-box{flex:1;display:flex;align-items:center;justify-content:center;min-height:0}
+  canvas{max-width:100%;max-height:100%;border-radius:14px;box-shadow:0 4px 20px rgba(0,0,0,.4)}
+  .ctrl{background:var(--tg-theme-secondary-bg-color,#232e3c);border-radius:14px;padding:14px 16px}
+  .row{margin-bottom:14px}.row:last-child{margin-bottom:0}
+  .lbl{display:flex;justify-content:space-between;font-size:14px;margin-bottom:8px;opacity:.9}
+  .val{color:var(--tg-theme-link-color,#5eb5f7);font-variant-numeric:tabular-nums}
+  input[type=range]{width:100%;height:34px;-webkit-appearance:none;background:transparent}
+  input[type=range]::-webkit-slider-runnable-track{height:6px;border-radius:3px;
+       background:linear-gradient(90deg,#5eb5f7 var(--p,50%),#3a4a5c var(--p,50%))}
+  input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:26px;height:26px;
+       border-radius:50%;background:#5eb5f7;margin-top:-10px;box-shadow:0 2px 6px rgba(0,0,0,.4)}
+  #apply{width:100%;padding:16px;border:none;border-radius:14px;font-size:16px;font-weight:600;
+       background:var(--tg-theme-button-color,#5eb5f7);color:var(--tg-theme-button-text-color,#fff);
+       cursor:pointer;transition:opacity .2s}
+  #apply:disabled{opacity:.5}
+  #loader{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;
+       background:var(--tg-theme-bg-color,#17212b);z-index:9;flex-direction:column;gap:16px}
+  .spin{width:44px;height:44px;border:4px solid #3a4a5c;border-top-color:#5eb5f7;
+       border-radius:50%;animation:sp 1s linear infinite}
+  @keyframes sp{to{transform:rotate(360deg)}}
+  .hidden{display:none!important}
+</style>
+</head>
+<body>
+<div id="loader"><div class="spin"></div><div id="lmsg">Загрузка…</div></div>
+<div id="wrap" class="hidden">
+  <div id="canvas-box"><canvas id="gl"></canvas></div>
+  <div class="ctrl">
+    <div class="row">
+      <div class="lbl"><span>💡 Яркость</span><span class="val" id="vb">1.00</span></div>
+      <input type="range" id="sb" min="0" max="1000" value="500">
+    </div>
+    <div class="row">
+      <div class="lbl"><span>🌊 Складки</span><span class="val" id="vs">5.0</span></div>
+      <input type="range" id="ss" min="0" max="1000" value="500">
+    </div>
+  </div>
+  <button id="apply">Применить ✓</button>
+</div>
+
+<script>
+const tg = window.Telegram.WebApp; tg.ready(); tg.expand();
+
+// ── API_URL прописывается ботом в start_param или тут вручную ──
+const API = "PASTE_API_URL";   // напр. https://xxxx.ngrok.io
+const params = new URLSearchParams(location.search);
+const SID = params.get("sid");
+
+let R = {brightness:[0.5,1.5,1.0], shading:[0,10,5]};  // диапазоны из /meta
+let LIGHT_STRENGTH = 0.25, Y_MASK = 0.5;
+
+// ─────────── WebGL ───────────
+const cv = document.getElementById("gl");
+const gl = cv.getContext("webgl");
+
+const VS = `attribute vec2 p;varying vec2 uv;
+void main(){uv=vec2(p.x*0.5+0.5,0.5-p.y*0.5);gl_Position=vec4(p,0.,1.);}`;
+
+// ФОРМУЛА = render_final() 1-в-1
+const FS = `precision highp float;varying vec2 uv;
+uniform sampler2D uBg,uFab,uAmb,uLum,uMask;
+uniform float uBright,uShade,uYmask,uLight;
+void main(){
+  vec3 bg  = texture2D(uBg , uv).rgb;
+  vec3 fab = texture2D(uFab, uv).rgb;
+  vec3 amb = texture2D(uAmb, uv).rgb;
+  float lum = texture2D(uLum, uv).r;      // яркость step1
+  float ms  = texture2D(uMask,uv).r;      // мягкая маска
+  // result = fab*bright
+  vec3 res = fab * uBright;
+  // sh = 1 + (lum - y_mask)*shade
+  float sh = 1.0 + (lum - uYmask) * uShade;
+  res = clamp(res * sh, 0.0, 1.0);
+  // ambient
+  res = clamp(res*(1.0-uLight) + (res*amb*2.0)*uLight, 0.0, 1.0);
+  // композит по маске
+  vec3 outc = res*ms + bg*(1.0-ms);
+  gl_FragColor = vec4(outc, 1.0);
+}`;
+
+function mkShader(t,s){const sh=gl.createShader(t);gl.shaderSource(sh,s);
+  gl.compileShader(sh);if(!gl.getShaderParameter(sh,gl.COMPILE_STATUS))
+  console.error(gl.getShaderInfoLog(sh));return sh;}
+const prog=gl.createProgram();
+gl.attachShader(prog,mkShader(gl.VERTEX_SHADER,VS));
+gl.attachShader(prog,mkShader(gl.FRAGMENT_SHADER,FS));
+gl.linkProgram(prog);gl.useProgram(prog);
+
+const buf=gl.createBuffer();gl.bindBuffer(gl.ARRAY_BUFFER,buf);
+gl.bufferData(gl.ARRAY_BUFFER,new Float32Array([-1,-1,1,-1,-1,1,1,1]),gl.STATIC_DRAW);
+const loc=gl.getAttribLocation(prog,"p");
+gl.enableVertexAttribArray(loc);gl.vertexAttribPointer(loc,2,gl.FLOAT,false,0,0);
+
+const U=n=>gl.getUniformLocation(prog,n);
+function loadTex(img,unit){
+  const t=gl.createTexture();gl.activeTexture(gl.TEXTURE0+unit);
+  gl.bindTexture(gl.TEXTURE_2D,t);
+  gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.LINEAR);
+  gl.texImage2D(gl.TEXTURE_2D,0,gl.RGB,gl.RGB,gl.UNSIGNED_BYTE,img);
+  return t;
+}
+function loadImg(url){return new Promise((res,rej)=>{
+  const i=new Image();i.crossOrigin="anonymous";
+  i.onload=()=>res(i);i.onerror=rej;i.src=url;});}
+
+function render(){
+  const b=map(sb.value,R.brightness), s=map(ss.value,R.shading);
+  gl.uniform1f(U("uBright"),b);
+  gl.uniform1f(U("uShade"),s);
+  gl.uniform1f(U("uYmask"),Y_MASK);
+  gl.uniform1f(U("uLight"),LIGHT_STRENGTH);
+  gl.uniform1i(U("uBg"),0);gl.uniform1i(U("uFab"),1);gl.uniform1i(U("uAmb"),2);
+  gl.uniform1i(U("uLum"),3);gl.uniform1i(U("uMask"),4);
+  gl.drawArrays(gl.TRIANGLE_STRIP,0,4);
+}
+
+// ─────────── Слайдеры (0..1000 → реальные) ───────────
+const sb=document.getElementById("sb"),ss=document.getElementById("ss");
+const vb=document.getElementById("vb"),vs=document.getElementById("vs");
+function map(raw,[lo,hi]){return lo+(hi-lo)*(raw/1000);}
+function inv(val,[lo,hi]){return Math.round((val-lo)/(hi-lo)*1000);}
+function upd(){
+  const b=map(sb.value,R.brightness), s=map(ss.value,R.shading);
+  vb.textContent=b.toFixed(2); vs.textContent=s.toFixed(1);
+  sb.style.setProperty("--p",(sb.value/10)+"%");
+  ss.style.setProperty("--p",(ss.value/10)+"%");
+  render();
+}
+sb.oninput=upd; ss.oninput=upd;
+
+// ─────────── Инициализация ───────────
+async function init(){
+  if(!SID){document.getElementById("lmsg").textContent="Нет сессии";return;}
+  const meta=await (await fetch(`${API}/session/${SID}/meta`)).json();
+  R.brightness=meta.ranges.brightness; R.shading=meta.ranges.shading;
+  Y_MASK=meta.y_mask; LIGHT_STRENGTH=meta.consts.LIGHT_STRENGTH;
+  cv.width=meta.W; cv.height=meta.H;
+  gl.viewport(0,0,meta.W,meta.H);
+  sb.value=inv(R.brightness[2],R.brightness);
+  ss.value=inv(R.shading[2],R.shading);
+
+  const base=API;
+  const [bg,fab,amb,lum,mask]=await Promise.all([
+    loadImg(base+meta.layers.background),
+    loadImg(base+meta.layers.fabric),
+    loadImg(base+meta.layers.ambient),
+    loadImg(base+meta.layers.lum_mask),
+    loadImg(base+meta.layers.mask_soft),
+  ]);
+  loadTex(bg,0);loadTex(fab,1);loadTex(amb,2);loadTex(lum,3);loadTex(mask,4);
+
+  document.getElementById("loader").classList.add("hidden");
+  document.getElementById("wrap").classList.remove("hidden");
+  upd();
+}
+
+// ─────────── «Применить» ───────────
+document.getElementById("apply").onclick=async()=>{
+  const btn=document.getElementById("apply");
+  btn.disabled=true; btn.textContent="Рендер…";
+  const b=map(sb.value,R.brightness), s=map(ss.value,R.shading);
+  const fd=new FormData();
+  fd.append("brightness",b); fd.append("shading",s);
+  try{
+    await fetch(`${API}/session/${SID}/apply`,{method:"POST",body:fd});
+    tg.sendData(JSON.stringify({sid:SID,brightness:b,shading:s}));
+    tg.close();
+  }catch(e){btn.disabled=false;btn.textContent="Ошибка, повтор";}
+};
+
+init();
+</script>
+</body>
+</html>
