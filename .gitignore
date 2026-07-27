@@ -1,0 +1,12 @@
+config.py
+__pycache__/
+*.pyc
+/weights/
+/weghts/
+stats.db
+/user_data/
+/tmp/
+/decartina/
+/assets/
+*.zip
+.DS_Store

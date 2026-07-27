@@ -1,0 +1,306 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>Каталог тканей</title>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<script src="catalog_data.js"></script>
+<style>
+  :root { --bg:#fff; --fg:#1a1a1a; --mut:#8a8a8a; --acc:#2481cc; --line:#ececec; }
+  * { margin:0; padding:0; box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+  body { font-family:-apple-system,system-ui,sans-serif; background:var(--bg); color:var(--fg); }
+  .screen { display:none; padding:12px 14px 90px; }
+  .screen.active { display:block; }
+
+  .search { position:sticky; top:0; background:var(--bg); padding:8px 0 10px; z-index:5; }
+  .search input { width:100%; padding:11px 14px; border:1px solid var(--line);
+    border-radius:12px; font-size:15px; outline:none; background:#f6f6f6; }
+  .search input::placeholder { color:var(--mut); }
+  .search-err { color:#c0392b; font-size:13px; padding:6px 2px; display:none; }
+
+  .head { display:flex; align-items:center; gap:10px; margin:6px 0 12px; }
+  .back { border:none; background:#f2f2f2; border-radius:10px; padding:8px 12px;
+    font-size:14px; cursor:pointer; }
+  .title { font-size:17px; font-weight:600; }
+
+  .supplier { display:flex; align-items:center; gap:14px; border:1px solid var(--line);
+    border-radius:16px; padding:16px; cursor:pointer; }
+  .supplier img { width:64px; height:64px; object-fit:contain; border-radius:12px; background:#f6f6f6; }
+  .supplier .nm { font-size:18px; font-weight:600; }
+  .supplier .ds { font-size:13px; color:var(--mut); margin-top:2px; }
+
+  .cats { display:grid; grid-template-columns:1fr 1fr; gap:12px; }
+  .cat { border-radius:14px; overflow:hidden; cursor:pointer; border:1px solid var(--line); }
+  .cat img { width:100%; aspect-ratio:3/4; object-fit:cover; display:block; background:#f2f2f2; }
+  .cat .cap { padding:8px 10px; font-size:14px; font-weight:600; }
+  .cat .cap small { display:block; font-weight:400; color:var(--mut); }
+
+  .coll-tabs { display:flex; gap:8px; margin-bottom:12px; }
+  .coll-tabs button { flex:1; padding:9px; border-radius:10px; border:1px solid var(--line);
+    background:#fff; font-size:14px; cursor:pointer; }
+  .coll-tabs button.on { background:var(--fg); color:#fff; border-color:var(--fg); }
+
+  .fabs { display:grid; grid-template-columns:repeat(3,1fr); gap:10px; }
+  .fab { cursor:pointer; }
+  .fab .sq { position:relative; border-radius:10px; overflow:hidden; aspect-ratio:1;
+    border:2px solid transparent; }
+  .fab.sel .sq { border-color:var(--acc); }
+  .fab .sq img { width:100%; height:100%; object-fit:cover; display:block; background:#f2f2f2; }
+  .fab .chk { position:absolute; top:6px; right:6px; width:22px; height:22px; border-radius:50%;
+    background:var(--acc); color:#fff; display:none; align-items:center; justify-content:center;
+    font-size:13px; }
+  .fab.sel .chk { display:flex; }
+  .fab .art { text-align:center; font-size:12px; color:var(--fg); margin-top:4px; }
+
+  .bar { position:fixed; left:0; right:0; bottom:0; padding:10px 14px
+    calc(10px + env(safe-area-inset-bottom)); background:var(--bg);
+    border-top:1px solid var(--line); display:none; z-index:10; }
+  .bar.on { display:block; }
+  .bar button { width:100%; padding:14px; border:none; border-radius:12px;
+    background:var(--acc); color:#fff; font-size:16px; font-weight:600; cursor:pointer; }
+</style>
+</head>
+<body>
+
+<!-- Экран 1: поставщики -->
+<div class="screen active" id="scr-sup">
+  <div class="search"><input id="q1" placeholder="Введите артикул" enterkeyhint="search">
+    <div class="search-err" id="err1"></div></div>
+  <div class="title" style="margin:6px 0 12px">Поставщики</div>
+  <div class="supplier" onclick="openSupplier()">
+    <img src="assets/logo.png" onerror="this.style.visibility='hidden'">
+    <div><div class="nm">Decartina</div><div class="ds">Портьерные и мебельные ткани</div></div>
+  </div>
+</div>
+
+<!-- Экран 2: каталоги -->
+<div class="screen" id="scr-cat">
+  <div class="search"><input id="q2" placeholder="Введите артикул" enterkeyhint="search">
+    <div class="search-err" id="err2"></div></div>
+  <div class="head"><button class="back" onclick="show('scr-sup')">←</button>
+    <div class="title">Decartina — каталоги</div></div>
+  <div class="coll-tabs" id="tabs"></div>
+  <div class="cats" id="cats"></div>
+</div>
+
+<!-- Экран 3: ткани каталога -->
+<div class="screen" id="scr-fab">
+  <div class="head"><button class="back" onclick="show('scr-cat')">←</button>
+    <div class="title" id="fab-title"></div></div>
+  <div class="fabs" id="fabs"></div>
+</div>
+
+<div class="bar" id="bar"><button id="go">Начать генерацию</button></div>
+
+<script>
+const tg = window.Telegram.WebApp; tg.ready(); tg.expand();
+const $ = id => document.getElementById(id);
+const selected = new Map();            // id -> артикул
+const COLLECTIONS = ['mona'];          // ★ пока только mona
+let curColl = 'mona', curCat = null;
+
+// ── артикул по позиции ──
+function article(coll, catId, f) {
+  const d = CATALOGS_DATA[coll][catId];
+  if (d.articleGroups) {
+    for (const g of d.articleGroups)
+      if (f >= g.from && f <= g.to) {
+        const n = g.articleNumbers ? g.articleNumbers[f - g.from] : f - g.from + 1;
+        return g.prefix + '-' + n;
+      }
+  }
+  return d.code + '-' + f;
+}
+const fabId = (coll, catId, f) =>
+  coll + '/' + CATALOGS_DATA[coll][catId].code + '/' + f;
+
+// ── навигация ──
+function show(id) { document.querySelectorAll('.screen').forEach(s =>
+  s.classList.remove('active')); $(id).classList.add('active'); window.scrollTo(0,0); }
+function openSupplier() { renderTabs(); renderCats(); show('scr-cat'); }
+
+function renderTabs() {
+  $('tabs').innerHTML = '';
+  for (const coll of COLLECTIONS) {
+    const b = document.createElement('button');
+    b.textContent = coll === 'mona' ? 'Mona' : 'Individual';
+    b.className = coll === curColl ? 'on' : '';
+    b.onclick = () => { curColl = coll; renderTabs(); renderCats(); };
+    $('tabs').appendChild(b);
+  }
+}
+function renderCats() {
+  const box = $('cats'); box.innerHTML = '';
+  const cats = CATALOGS_DATA[curColl];
+  for (const id in cats) {
+    const d = cats[id];
+    const el = document.createElement('div'); el.className = 'cat';
+    el.innerHTML = `<img loading="lazy" src="assets/covers/${curColl}/${d.code}.png"
+      onerror="this.style.background='#ddd'">
+      <div class="cap">${d.code}<small>${d.count} тканей</small></div>`;
+    el.onclick = () => openCat(id);
+    box.appendChild(el);
+  }
+}
+function openCat(id, focusFab) {
+  curCat = id;
+  const d = CATALOGS_DATA[curColl][id];
+  $('fab-title').textContent = `Каталог ${d.code}`;
+  const box = $('fabs'); box.innerHTML = '';
+  for (let f = 1; f <= d.count; f++) {
+    const fid = fabId(curColl, id, f);
+    const art = article(curColl, id, f);
+    const el = document.createElement('div');
+    el.className = 'fab' + (selected.has(fid) ? ' sel' : '');
+    el.id = 'fab-' + fid.replace(/\//g, '_');
+    el.innerHTML = `<div class="sq">
+        <img loading="lazy" src="assets/thumbs/${curColl}/${d.code}/${f}.jpg"
+             onerror="this.style.background='#ddd'">
+        <div class="chk">✓</div></div>
+      <div class="art">${art}</div>`;
+    el.onclick = () => toggle(fid, art, el);
+    box.appendChild(el);
+  }
+  show('scr-fab');
+  if (focusFab) {
+    const t = $('fab-' + fabId(curColl, id, focusFab).replace(/\//g, '_'));
+    if (t) setTimeout(() => t.scrollIntoView({block:'center'}), 50);
+  }
+}
+
+// ── выбор тканей ──
+function toggle(fid, art, el) {
+  if (selected.has(fid)) selected.delete(fid);
+  else selected.set(fid, art);
+  el.classList.toggle('sel');
+  updateBar();
+}
+function updateBar() {
+  const n = selected.size;
+  $('bar').classList.toggle('on', n > 0);
+  $('go').textContent = `Начать генерацию (${n})`;
+}
+
+// ── отправка в бота ──
+$('go').onclick = () => {
+  if (!selected.size) return;
+  tg.sendData(JSON.stringify({
+    type: 'fabrics',
+    fabrics: [...selected.keys()],
+    articles: [...selected.values()],
+  }));
+  tg.close();
+};
+
+// ═══════════ ПОИСК ПО АРТИКУЛУ ═══════════
+const INDEX = {}, FULL_INDEX = {}, PREFIX_INDEX = {}, CATALOG_INDEX = {};
+const clean = s => String(s).toUpperCase().replace(/[^A-Z0-9]/g, '');
+
+(function buildIndex(){
+  for (const coll of COLLECTIONS) {
+    const cats = CATALOGS_DATA[coll];
+    for (const id in cats) {
+      const data = cats[id];
+      if (!data || !data.count) continue;
+      const codeClean = clean(data.code);
+      if (!(codeClean in CATALOG_INDEX))
+        CATALOG_INDEX[codeClean] = { c: coll, id: id };
+      for (let f = 1; f <= data.count; f++) {
+        let base, num;
+        if (data.articleGroups && data.articleGroups.length) {
+          let g = null;
+          for (const gr of data.articleGroups)
+            if (f >= gr.from && f <= gr.to) { g = gr; break; }
+          if (!g) continue;
+          base = clean(g.prefix);
+          num = (g.articleNumbers && g.articleNumbers.length)
+            ? g.articleNumbers[f - g.from] : (f - g.from + 1);
+        } else {
+          base = clean(data.code); num = f;
+        }
+        const target = { c: coll, id: id, fabric: f };
+        const key = base + '#' + num;
+        if (!(key in INDEX)) INDEX[key] = target;
+        const f1 = base + String(num);
+        const f2 = base + String(num).padStart(2, '0');
+        if (!(f1 in FULL_INDEX)) FULL_INDEX[f1] = target;
+        if (!(f2 in FULL_INDEX)) FULL_INDEX[f2] = target;
+        if (!(base in PREFIX_INDEX) || f < PREFIX_INDEX[base].fabric)
+          PREFIX_INDEX[base] = target;
+      }
+    }
+  }
+})();
+
+function findFabric(raw){
+  const s = String(raw).trim().toUpperCase();
+  if (!s) return null;
+  const cl = clean(s);
+  if (!cl) return null;
+  if (FULL_INDEX[cl]) return FULL_INDEX[cl];
+  if (PREFIX_INDEX[cl]) {
+    if (!/^\d+$/.test(cl) || !(cl in CATALOG_INDEX)) return PREFIX_INDEX[cl];
+  }
+  const m = s.match(/^(.*?)[\s/\-]+(\d+)\s*$/);
+  if (m) {
+    const base = clean(m[1]); const num = parseInt(m[2], 10);
+    if (base && num >= 1) {
+      const hit = INDEX[base + '#' + num];
+      if (hit) return hit;
+    }
+  }
+  return null;
+}
+function findCatalog(raw){
+  const cl = clean(raw);
+  if (!cl) return null;
+  if (CATALOG_INDEX[cl]) return CATALOG_INDEX[cl];
+  if (/^\d+$/.test(cl)) {
+    const padded = cl.padStart(2, '0');
+    if (CATALOG_INDEX[padded]) return CATALOG_INDEX[padded];
+  }
+  return null;
+}
+
+function doSearch(q, errEl) {
+  errEl.style.display = 'none';
+  const fab = findFabric(q);
+  if (fab) {
+    curColl = fab.c;
+    renderTabs(); renderCats();
+    openCat(fab.id, fab.fabric);
+    const fid = fabId(fab.c, fab.id, fab.fabric);
+    if (!selected.has(fid)) {
+      const el = $('fab-' + fid.replace(/\//g, '_'));
+      if (el) toggle(fid, article(fab.c, fab.id, fab.fabric), el);
+    }
+    return;
+  }
+  const cat = findCatalog(q);
+  if (cat) {
+    curColl = cat.c;
+    renderTabs(); renderCats();
+    openCat(cat.id);
+    return;
+  }
+  errEl.textContent = 'Данного артикула нет в базе, пожалуйста введите другой артикул.';
+  errEl.style.display = 'block';
+}
+
+[['q1','err1'],['q2','err2']].forEach(([qi, ei]) => {
+  const inp = $(qi), err = $(ei);
+  inp.addEventListener('input', () => err.style.display = 'none');
+  inp.addEventListener('keydown', e => {
+    if (e.key === 'Enter') {
+      const q = inp.value.trim();
+      if (q) doSearch(q, err);
+      inp.blur();
+    }
+  });
+});
+
+updateBar();
+</script>
+</body>
+</html>
